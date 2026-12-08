@@ -1,0 +1,85 @@
+# Agora: the whole stack. From this folder:  docker compose up -d --build
+# No .env needed. Ports are chosen NOT to clash with your other projects:
+#   web → http://localhost:3200   api → http://localhost:3201   realtime (Socket.IO) → ws://localhost:3202
+#   Postgres, Redis and Meilisearch are internal only.
+name: agora
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: forum
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d forum"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  meili:
+    image: getmeili/meilisearch:v1.11
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-agora-meili-dev-master-key}
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_ENV: development
+    volumes: [meili:/meili_data]
+
+  api:
+    build: ./apps/api
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/forum
+      JWT_SECRET: ${JWT_SECRET:-agora-dev-secret-change-me}
+      REDIS_HOST: redis
+      MEILI_HOST: http://meili:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-agora-meili-dev-master-key}
+      INTERNAL_KEY: ${INTERNAL_KEY:-agora-internal-dev-key}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3200}
+      UPLOAD_DIR: /data/uploads
+      DIGEST_TZ: ${DIGEST_TZ:-Asia/Kolkata}
+      RATE_LIMIT: ${RATE_LIMIT:-300}
+      SEED_DEMO: ${SEED_DEMO:-true}
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      meili: { condition: service_started }
+    ports: ["3201:3201"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3201/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  ws:
+    build: ./apps/ws
+    environment:
+      REDIS_URL: redis://redis:6379
+      API_INTERNAL_URL: http://api:3201
+      INTERNAL_KEY: ${INTERNAL_KEY:-agora-internal-dev-key}
+      JWT_SECRET: ${JWT_SECRET:-agora-dev-secret-change-me}
+      WEB_ORIGIN: ${WS_ORIGINS:-http://localhost:3200,http://127.0.0.1:3200}
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["3202:3202"]
+
+  web:
+    build: ./apps/web
+    environment:
+      API_URL: http://api:3201
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["3200:3200"]
+
+volumes:
+  pgdata:
+  meili:
+  uploads:

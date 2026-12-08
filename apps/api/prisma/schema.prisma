@@ -1,0 +1,276 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+enum Role {
+  ADMIN
+  MOD
+  MEMBER
+}
+
+enum VoteType {
+  UP
+  DOWN
+}
+
+enum MsgType {
+  TEXT
+  IMAGE
+  FILE
+}
+
+enum RoomType {
+  CHANNEL
+  DM
+}
+
+enum PostStatus {
+  PUBLISHED
+  PENDING // held by the toxicity filter until a moderator approves
+  REMOVED
+}
+
+enum FlagStatus {
+  PENDING
+  APPROVED // flag upheld → content removed
+  REJECTED // flag dismissed
+}
+
+model User {
+  id            String         @id @default(cuid())
+  email         String         @unique
+  password      String
+  name          String
+  handle        String         @unique // @mention name
+  bio           String?
+  avatarUrl     String?
+  role          Role           @default(MEMBER)
+  karma         Int            @default(0)
+  bannedUntil   DateTime?
+  createdAt     DateTime       @default(now())
+  posts         Post[]
+  comments      Comment[]
+  votes         Vote[]
+  bookmarks     Bookmark[]
+  messages      Message[]      @relation("UserMessages")
+  rooms         RoomMember[]
+  notifications Notification[]
+  flags         Flag[]         @relation("Reporter")
+  uploads       Upload[]
+}
+
+model Category {
+  id    String  @id @default(cuid())
+  name  String  @unique
+  slug  String  @unique
+  desc  String?
+  color String  @default("#6366f1")
+  order Int     @default(0)
+  posts Post[]
+}
+
+model Tag {
+  id    String @id @default(cuid())
+  name  String @unique
+  slug  String @unique
+  posts Post[] @relation("PostTags")
+}
+
+model Post {
+  id           String     @id @default(cuid())
+  authorId     String
+  author       User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  categoryId   String
+  category     Category   @relation(fields: [categoryId], references: [id])
+  title        String
+  contentMd    String
+  status       PostStatus @default(PUBLISHED)
+  toxicity     Float      @default(0)
+  score        Int        @default(0)
+  commentCount Int        @default(0)
+  pinned       Boolean    @default(false)
+  locked       Boolean    @default(false)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  editedAt     DateTime?
+  comments     Comment[]
+  tags         Tag[]      @relation("PostTags")
+  votes        Vote[]
+  bookmarks    Bookmark[]
+  flags        Flag[]
+
+  @@index([status, createdAt])
+  @@index([categoryId])
+}
+
+model Comment {
+  id        String    @id @default(cuid())
+  postId    String
+  post      Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  contentMd String
+  parentId  String? // threaded replies
+  parent    Comment?  @relation("Thread", fields: [parentId], references: [id], onDelete: Cascade)
+  replies   Comment[] @relation("Thread")
+  score     Int       @default(0)
+  toxicity  Float     @default(0)
+  removed   Boolean   @default(false)
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  votes     Vote[]
+  flags     Flag[]
+
+  @@index([postId])
+}
+
+/// One vote per user per target (enforced by the unique constraints).
+model Vote {
+  id        String   @id @default(cuid())
+  userId    String
+  postId    String?
+  commentId String?
+  type      VoteType
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post?    @relation(fields: [postId], references: [id], onDelete: Cascade)
+  comment   Comment? @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@unique([userId, commentId])
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+}
+
+model Room {
+  id          String       @id @default(cuid())
+  kind        RoomType
+  name        String?
+  slug        String?      @unique // channels
+  topic       String?
+  dmKey       String?      @unique // "userA:userB" (sorted) so a DM pair has exactly one room
+  createdById String?
+  createdAt   DateTime     @default(now())
+  members     RoomMember[]
+  messages    Message[]
+}
+
+model RoomMember {
+  id         String   @id @default(cuid())
+  roomId     String
+  userId     String
+  joinedAt   DateTime @default(now())
+  lastReadAt DateTime @default(now())
+  room       Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, userId])
+}
+
+model Message {
+  id        String    @id @default(cuid())
+  roomId    String
+  authorId  String
+  type      MsgType   @default(TEXT)
+  text      String?
+  fileUrl   String?
+  fileName  String?
+  removed   Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  room      Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  author    User      @relation("UserMessages", fields: [authorId], references: [id], onDelete: Cascade)
+  flags     Flag[]
+
+  @@index([roomId, createdAt])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  kind      String // mention|reply|dm|system|digest|mod
+  payload   Json // { title, body, url, actor }
+  seen      Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, seen])
+}
+
+model Flag {
+  id              String     @id @default(cuid())
+  targetPostId    String?
+  targetCommentId String?
+  targetMessageId String?
+  reason          String
+  reporterId      String? // null = auto-flagged by the toxicity filter
+  status          FlagStatus @default(PENDING)
+  resolvedById    String?
+  resolvedAt      DateTime?
+  createdAt       DateTime   @default(now())
+  post            Post?      @relation(fields: [targetPostId], references: [id], onDelete: Cascade)
+  comment         Comment?   @relation(fields: [targetCommentId], references: [id], onDelete: Cascade)
+  message         Message?   @relation(fields: [targetMessageId], references: [id], onDelete: Cascade)
+  reporter        User?      @relation("Reporter", fields: [reporterId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+}
+
+/// Audit log of moderator actions.
+model ModAction {
+  id        String   @id @default(cuid())
+  actorId   String
+  action    String // approve|reject|ban|unban|role|remove|pin|lock
+  targetId  String
+  note      String?
+  createdAt DateTime @default(now())
+}
+
+model Upload {
+  id        String   @id @default(cuid())
+  userId    String
+  key       String   @unique // path on the uploads volume
+  filename  String
+  mimeType  String
+  size      Int
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Webhook {
+  id         String            @id @default(cuid())
+  url        String
+  events     String[] // post.created | comment.created | message.created
+  secret     String // HMAC-SHA256 signing secret
+  active     Boolean           @default(true)
+  createdAt  DateTime          @default(now())
+  deliveries WebhookDelivery[]
+}
+
+model WebhookDelivery {
+  id        String   @id @default(cuid())
+  webhookId String
+  event     String
+  status    Int? // HTTP status (null = network error)
+  ok        Boolean  @default(false)
+  error     String?
+  createdAt DateTime @default(now())
+  webhook   Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@index([webhookId, createdAt])
+}
